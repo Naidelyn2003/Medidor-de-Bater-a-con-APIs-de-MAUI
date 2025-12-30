@@ -1,0 +1,197 @@
+@using Microsoft.JSInterop
+@inject IJSRuntime JSRuntime
+@implements IDisposable
+
+<div class="card border-primary">
+    <div class="card-header bg-primary text-white">
+        <h5 class="card-title mb-0">
+            <i class="fas fa-battery-half me-2"></i>
+            Estado de la Batería
+        </h5>
+    </div>
+    <div class="card-body">
+        @if (IsLoading)
+        {
+            <div class="text-center">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Cargando...</span>
+                </div>
+                <p class="mt-2">Obteniendo información de batería...</p>
+            </div>
+        }
+        else if (BatterySupported)
+        {
+            <div class="row align-items-center">
+                <div class="col-md-8">
+                    <div class="progress mb-3" style="height: 30px;">
+                        <div class="progress-bar @GetBatteryClass()" role="progressbar"
+                             style="width: @BatteryLevel%"
+                             aria-valuenow="@BatteryLevel" aria-valuemin="0" aria-valuemax="100">
+                            @BatteryLevel%
+                        </div>
+                    </div>
+                    <div class="d-flex justify-content-between">
+                        <span class="badge @GetStateBadgeClass() fs-6">
+                            @GetBatteryStateText()
+                        </span>
+                        <span class="@GetLevelTextClass() fw-bold">
+                            Nivel: @BatteryLevel%
+                        </span>
+                    </div>
+                </div>
+                <div class="col-md-4 text-center">
+                    <div class="battery-icon">
+                        @GetBatteryIcon()
+                    </div>
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="alert alert-warning" role="alert">
+                <i class="fas fa-exclamation-triangle me-2"></i>
+                La información de batería no está disponible en este dispositivo o navegador.
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private int BatteryLevel { get; set; } = 0;
+    private string BatteryState { get; set; } = "unknown";
+    private bool BatterySupported { get; set; } = false;
+    private bool IsLoading { get; set; } = true;
+    private System.Timers.Timer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await InitializeBatteryMonitoring();
+    }
+
+    private async Task InitializeBatteryMonitoring()
+    {
+        try
+        {
+            // Check if battery API is supported
+            BatterySupported = await JSRuntime.InvokeAsync<bool>("eval", "typeof navigator.getBattery !== 'undefined'");
+
+            if (BatterySupported)
+            {
+                await UpdateBatteryInfo();
+                // Update every 30 seconds
+                _timer = new System.Timers.Timer(30000);
+                _timer.Elapsed += async (sender, e) => await UpdateBatteryInfo();
+                _timer.Start();
+            }
+        }
+        catch
+        {
+            BatterySupported = false;
+        }
+        finally
+        {
+            IsLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task UpdateBatteryInfo()
+    {
+        try
+        {
+            var batteryInfo = await JSRuntime.InvokeAsync<BatteryInfo>("getBatteryInfo");
+            BatteryLevel = batteryInfo.Level;
+            BatteryState = batteryInfo.State;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch
+        {
+            // Fallback to MAUI API if available
+            TryUpdateFromMauiApi();
+        }
+    }
+
+    private void TryUpdateFromMauiApi()
+    {
+        try
+        {
+#if ANDROID || IOS || MACCATALYST || WINDOWS
+            // Try to use MAUI Battery API
+            var chargeLevel = Microsoft.Maui.Devices.Battery.ChargeLevel;
+            var state = Microsoft.Maui.Devices.Battery.State;
+
+            BatteryLevel = (int)Math.Round(chargeLevel * 100);
+            BatteryState = state.ToString().ToLower();
+            BatterySupported = true;
+#endif
+        }
+        catch
+        {
+            BatterySupported = false;
+        }
+    }
+
+    private string GetBatteryClass()
+    {
+        return BatteryLevel switch
+        {
+            <= 20 => "bg-primary",
+            <= 50 => "bg-info",
+            _ => "bg-success"
+        };
+    }
+
+    private string GetBatteryStateText()
+    {
+        return BatteryState.ToLower() switch
+        {
+            "charging" => "Cargando",
+            "discharging" => "Descargando",
+            "full" => "Completa",
+            "notcharging" => "Sin cargar",
+            _ => "Desconocido"
+        };
+    }
+
+    private string GetStateBadgeClass()
+    {
+        return BatteryState.ToLower() switch
+        {
+            "charging" => "bg-success",
+            "discharging" => "bg-secondary",
+            "full" => "bg-info",
+            "notcharging" => "bg-warning",
+            _ => "bg-light text-dark"
+        };
+    }
+
+    private string GetLevelTextClass()
+    {
+        return BatteryLevel <= 20 ? "text-danger" : "text-dark";
+    }
+
+    private MarkupString GetBatteryIcon()
+    {
+        var iconClass = BatteryLevel switch
+        {
+            <= 20 => "fas fa-battery-empty text-primary",
+            <= 50 => "fas fa-battery-quarter text-info",
+            <= 75 => "fas fa-battery-half text-info",
+            <= 95 => "fas fa-battery-three-quarters text-success",
+            _ => "fas fa-battery-full text-success"
+        };
+
+        return new MarkupString($"<i class='{iconClass}' style='font-size: 4rem;'></i>");
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+    }
+
+    private class BatteryInfo
+    {
+        public int Level { get; set; }
+        public string State { get; set; } = "unknown";
+    }
+}
